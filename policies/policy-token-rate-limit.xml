@@ -1,0 +1,59 @@
+<!--
+  policy-token-rate-limit.xml
+  ===========================
+  Enforces per-consumer token rate limits. Each APIM subscription gets its own
+  TPM budget. The policy pre-calculates prompt tokens on the gateway side,
+  rejecting requests that would exceed the limit BEFORE they reach Azure OpenAI.
+
+  Three counter-key variants are shown:
+    1. Per subscription key (default — each team gets its own quota)
+    2. Per client IP address (useful for public-facing endpoints)
+    3. Per custom header x-team-id (useful for chargeback / department billing)
+
+  Capability:  Token Rate Limiting & Quotas
+  LiteLLM gap: LiteLLM provides basic global rate limits. APIM supports per-consumer
+               limits with arbitrary counter keys and prompt pre-calculation.
+-->
+<policies>
+    <inbound>
+        <base />
+
+        <!-- VARIANT 1: Per subscription key — 10,000 TPM per team -->
+        <azure-openai-token-limit
+            counter-key="@(context.Subscription.Id)"
+            tokens-per-minute="10000"
+            estimate-prompt-tokens="true"
+            remaining-tokens-variable-name="remainingTokens"
+            remaining-tokens-header-name="x-ratelimit-remaining-tokens">
+        </azure-openai-token-limit>
+
+        <!--
+        VARIANT 2: Per client IP (uncomment to use instead of Variant 1)
+        <azure-openai-token-limit
+            counter-key="@(context.Request.IpAddress)"
+            tokens-per-minute="5000"
+            estimate-prompt-tokens="true"
+            remaining-tokens-variable-name="remainingTokens">
+        </azure-openai-token-limit>
+        -->
+
+        <!--
+        VARIANT 3: Per custom header x-team-id (uncomment for chargeback)
+        <azure-openai-token-limit
+            counter-key="@(context.Request.Headers.GetValueOrDefault("x-team-id", "default"))"
+            tokens-per-minute="10000"
+            estimate-prompt-tokens="true"
+            remaining-tokens-variable-name="remainingTokens">
+        </azure-openai-token-limit>
+        -->
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

@@ -1,0 +1,34 @@
+<!--
+  policy-load-balancing.xml
+  =========================
+  Routes requests to the load-balanced backend pool with priority-based routing
+  and circuit breaker. Backend 1 (priority 1) handles all traffic until it trips
+  the circuit breaker (3× 429/5xx in 10s), then traffic spills to Backend 2 (priority 2).
+  The circuit breaker respects the Retry-After header from Azure OpenAI, so the
+  primary backend is re-engaged as soon as it signals recovery.
+
+  Capability:  Load Balancing + Circuit Breaker + Failover
+  LiteLLM gap: LiteLLM uses a basic fallback list; APIM provides priority-weighted
+               pools with dynamic Retry-After-aware circuit breaking.
+-->
+<policies>
+    <inbound>
+        <base />
+        <!-- Authenticate to Azure OpenAI using managed identity (zero API keys) -->
+        <authentication-managed-identity
+            resource="https://cognitiveservices.azure.com"
+            client-id="{{managed-identity-client-id}}" />
+
+        <!-- Route to the load-balanced backend pool -->
+        <set-backend-service backend-id="aoai-backend-pool" />
+    </inbound>
+    <backend>
+        <forward-request buffer-response="false" />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

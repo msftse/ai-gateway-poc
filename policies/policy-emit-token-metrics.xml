@@ -1,0 +1,37 @@
+<!--
+  policy-emit-token-metrics.xml
+  =============================
+  Emits per-request token consumption metrics to Azure Monitor / Application
+  Insights with custom dimensions. This powers dashboards showing:
+    - Token consumption by team (x-team-id)
+    - Token consumption by API / model
+    - Token consumption by client IP
+    - Cache hit vs miss ratio (when combined with semantic caching)
+
+  Capability:  Observability & Token Metrics
+  LiteLLM gap: LiteLLM supports callbacks/logging to various stores, but you
+               must build your own dashboards. APIM emits structured metrics
+               to Azure Monitor with a built-in analytics workbook.
+-->
+<policies>
+    <inbound>
+        <base />
+        <!-- Emit token usage metrics with custom dimensions -->
+        <azure-openai-emit-token-metric namespace="ai-gateway-metrics">
+            <dimension name="Subscription ID" value="@(context.Subscription.Id)" />
+            <dimension name="API ID" value="@(context.Api.Id)" />
+            <dimension name="Client IP" value="@(context.Request.IpAddress)" />
+            <dimension name="Team ID" value="@(context.Request.Headers.GetValueOrDefault(&quot;x-team-id&quot;, &quot;untagged&quot;))" />
+            <dimension name="Model" value="@(context.Request.MatchedParameters[&quot;deployment-id&quot;])" />
+        </azure-openai-emit-token-metric>
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

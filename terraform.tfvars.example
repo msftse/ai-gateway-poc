@@ -1,0 +1,15 @@
+# Copy this file to terraform.tfvars and fill in your values
+subscription_id      = "00000000-0000-0000-0000-000000000000"
+apim_publisher_email = "admin@yourcompany.com"
+
+# Optional overrides — defaults are sensible for the demo
+# resource_group_name = "rg-ai-gateway-demo"
+# location            = "swedencentral"
+# project_name        = "aigw"
+# environment         = "demo"
+# apim_sku            = "StandardV2"    # BasicV2 | StandardV2 | PremiumV2
+# create_poc_subscriptions = true        # Creates Team Alpha + Team Beta APIM subscriptions
+# team_alpha_subscription_id = "team-alpha"
+# team_alpha_display_name    = "Team Alpha"
+# team_beta_subscription_id  = "team-beta"
+# team_beta_display_name     = "Team Beta"

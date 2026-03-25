@@ -1,0 +1,135 @@
+<!--
+  policy-all-capabilities.xml
+  ===========================
+  Master combined policy chaining ALL AI Gateway capabilities in the correct
+  order. This is the policy applied to the OpenAI API in the Terraform deployment.
+
+  INBOUND flow (before the request reaches the LLM):
+    1. Authenticate via managed identity (zero API keys)
+    2. Require x-team-id header (caller identification)
+    3. Token rate limiting: reject if over quota (azure-openai-token-limit)
+    4. Semantic cache lookup: return cached response if similar prompt exists
+    5. Content safety: block harmful prompts before they reach the model
+    6. Route to load-balanced backend pool
+    7. Emit token metrics (azure-openai-emit-token-metric)
+
+  BACKEND:
+    Forward request to selected backend
+
+  OUTBOUND flow (after the LLM responds):
+    8. Store response in semantic cache
+-->
+<policies>
+    <inbound>
+        <base />
+
+        <!-- 1. Authenticate to Azure OpenAI using managed identity -->
+        <authentication-managed-identity
+            resource="https://cognitiveservices.azure.com"
+            client-id="{{managed-identity-client-id}}" />
+
+        <!-- 2. Require x-team-id header for caller identification -->
+        <check-header name="x-team-id"
+                      failed-check-httpcode="400"
+                      failed-check-error-message="Missing required header: x-team-id"
+                      ignore-case="true" />
+
+        <!-- 3. Token rate limiting: tiered by product (Premium=20K, Standard=10K) -->
+        <choose>
+            <when condition="@(context.Product.Id == &quot;ai-premium&quot;)">
+                <azure-openai-token-limit
+                    counter-key="@(context.Subscription.Id)"
+                    tokens-per-minute="20000"
+                    estimate-prompt-tokens="true"
+                    remaining-tokens-variable-name="remainingTokens"
+                    remaining-tokens-header-name="x-ratelimit-remaining-tokens">
+                </azure-openai-token-limit>
+            </when>
+            <otherwise>
+                <azure-openai-token-limit
+                    counter-key="@(context.Subscription.Id)"
+                    tokens-per-minute="10000"
+                    estimate-prompt-tokens="true"
+                    remaining-tokens-variable-name="remainingTokens"
+                    remaining-tokens-header-name="x-ratelimit-remaining-tokens">
+                </azure-openai-token-limit>
+            </otherwise>
+        </choose>
+
+        <!-- 4. Semantic cache lookup -->
+        <azure-openai-semantic-cache-lookup
+            score-threshold="0.10"
+            embeddings-backend-id="aoai-backend-embeddings"
+            embeddings-backend-auth="system-assigned"
+            ignore-system-messages="true"
+            max-message-count="10">
+            <vary-by>@(context.Subscription.Id.Replace("-", "_"))</vary-by>
+        </azure-openai-semantic-cache-lookup>
+
+        <!-- 5. Content safety screening -->
+        <llm-content-safety backend-id="content-safety-backend">
+            <categories output-type="EightSeverityLevels">
+                <category name="Hate" threshold="4" />
+                <category name="Violence" threshold="4" />
+                <category name="SelfHarm" threshold="4" />
+                <category name="Sexual" threshold="4" />
+            </categories>
+        </llm-content-safety>
+
+        <!-- 6. Route to the load-balanced backend pool -->
+        <set-backend-service backend-id="aoai-backend-pool" />
+
+        <!-- 7. Emit token usage metrics (must be inbound per docs) -->
+        <azure-openai-emit-token-metric namespace="ai-gateway-metrics">
+            <dimension name="Subscription ID" value="@(context.Subscription.Id)" />
+            <dimension name="Product" value="@(context.Product.Id)" />
+            <dimension name="API ID" value="@(context.Api.Id)" />
+            <dimension name="Client IP" value="@(context.Request.IpAddress)" />
+            <dimension name="Team ID" value="@(context.Request.Headers.GetValueOrDefault(&quot;x-team-id&quot;, &quot;untagged&quot;))" />
+            <dimension name="Model" value="@(context.Request.MatchedParameters[&quot;deployment-id&quot;])" />
+        </azure-openai-emit-token-metric>
+    </inbound>
+
+    <backend>
+        <!-- Retry on 429 (throttled) or 503 (circuit breaker tripped).
+             The pool automatically removes the faulty backend on each retry,
+             so the next attempt goes to the secondary. Per AI Gateway Labs:
+             count = number of backends in pool minus 1. -->
+        <retry count="1" interval="0" first-fast-retry="true"
+               condition="@(context.Response.StatusCode == 429 || context.Response.StatusCode == 503)">
+            <set-backend-service backend-id="aoai-backend-pool" />
+            <forward-request buffer-request-body="true" />
+        </retry>
+    </backend>
+
+    <outbound>
+        <!-- 8. Store completion in semantic cache (1 hour TTL) -->
+        <azure-openai-semantic-cache-store duration="3600" />
+
+        <base />
+    </outbound>
+
+    <on-error>
+        <base />
+        <!-- Content safety violation → clear 400 error -->
+        <choose>
+            <when condition="@(context.LastError.Reason == &quot;ContentSafetyBlocked&quot;)">
+                <return-response>
+                    <set-status code="403" reason="Content Policy Violation" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>@{
+                        return new JObject(
+                            new JProperty("error", new JObject(
+                                new JProperty("message", "Your request was blocked by the organization's content safety policy."),
+                                new JProperty("type", "content_safety_violation"),
+                                new JProperty("code", "content_filter")
+                            ))
+                        ).ToString();
+                    }</set-body>
+                </return-response>
+            </when>
+        </choose>
+    </on-error>
+</policies>

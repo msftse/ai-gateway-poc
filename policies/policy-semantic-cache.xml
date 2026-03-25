@@ -1,0 +1,49 @@
+<!--
+  policy-semantic-cache.xml
+  =========================
+  Enables semantic caching: when a user sends a prompt, it is embedded using
+  text-embedding-3-large, then compared against previously seen prompts stored in
+  Azure Managed Redis (with RediSearch). If a cached prompt has cosine similarity
+  above the threshold (0.95), the cached completion is returned immediately —
+  zero backend tokens consumed, sub-100ms latency.
+
+  Prerequisites:
+    - Azure Managed Redis with RediSearch module (deployed by main.tf)
+    - text-embedding-3-large model deployment (deployed by main.tf)
+    - APIM external cache configured to point to Redis
+
+  NOTE: score-threshold uses DISTANCE-based scoring (lower = more similar).
+  Per Microsoft docs, start at 0.05 and values above 0.2 may cause mismatch.
+
+  Capability:  Semantic Caching
+  LiteLLM gap: LiteLLM supports basic Redis caching but requires manual setup.
+               APIM provides declarative policy-based semantic caching with
+               similarity scoring built in.
+-->
+<policies>
+    <inbound>
+        <base />
+        <!-- Look up semantic cache BEFORE calling the LLM backend -->
+        <azure-openai-semantic-cache-lookup
+            score-threshold="0.10"
+            embeddings-backend-id="aoai-backend-embeddings"
+            embeddings-backend-auth="system-assigned"
+            ignore-system-messages="true">
+            <vary-by>@(context.Subscription.Id)</vary-by>
+        </azure-openai-semantic-cache-lookup>
+
+        <!-- Rate limit after cache lookup (Microsoft best practice: protect backend if cache is unavailable) -->
+        <rate-limit calls="20" renewal-period="60" />
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <!-- Store the completion in the semantic cache for future lookups -->
+        <azure-openai-semantic-cache-store duration="3600" />
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Gateway Chat</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a1a2e; color: #eee; height: 100vh; display: flex; flex-direction: column; }
+  header { background: #16213e; padding: 12px 20px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #0f3460; }
+  header h1 { font-size: 18px; color: #00d2ff; }
+  header .badge { background: #0f3460; color: #66b2ff; padding: 3px 10px; border-radius: 12px; font-size: 12px; }
+  .controls { display: flex; gap: 8px; margin-left: auto; }
+  .controls select, .controls input { background: #0f3460; color: #eee; border: 1px solid #1a3a6e; border-radius: 6px; padding: 4px 8px; font-size: 13px; }
+  #chat { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 75%; padding: 10px 14px; border-radius: 12px; line-height: 1.5; font-size: 14px; word-wrap: break-word; white-space: pre-wrap; }
+  .msg.user { align-self: flex-end; background: #0f3460; color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant { align-self: flex-start; background: #2a2a4a; color: #ddd; border-bottom-left-radius: 4px; }
+  .msg.error { align-self: flex-start; background: #4a1a2a; color: #ff6b6b; border-bottom-left-radius: 4px; }
+  .msg .meta { font-size: 11px; color: #888; margin-top: 6px; }
+  .msg.error .meta { color: #cc5555; }
+  .cached-tag { background: #1a6b3a; color: #4ade80; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; margin-left: 4px; }
+  #input-area { padding: 12px 20px; background: #16213e; border-top: 1px solid #0f3460; display: flex; gap: 8px; }
+  #prompt { flex: 1; background: #0f3460; color: #eee; border: 1px solid #1a3a6e; border-radius: 8px; padding: 10px 14px; font-size: 14px; resize: none; height: 44px; }
+  #prompt:focus { outline: none; border-color: #00d2ff; }
+  #send { background: #00d2ff; color: #000; border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  #send:hover { background: #00b8e6; }
+  #send:disabled { background: #555; cursor: not-allowed; }
+  #clear { background: transparent; color: #888; border: 1px solid #333; border-radius: 8px; padding: 10px 14px; font-size: 13px; cursor: pointer; }
+  #clear:hover { color: #eee; border-color: #555; }
+  .typing { align-self: flex-start; color: #888; font-size: 13px; padding: 8px 14px; }
+  .typing::after { content: '...'; animation: dots 1.5s infinite; }
+  @keyframes dots { 0%,20% { content: '.'; } 40% { content: '..'; } 60%,100% { content: '...'; } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>AI Gateway Chat</h1>
+  <span class="badge" style="background:#1a3a1a;color:#4ade80;font-size:11px;">v1.3</span>
+  <span class="badge" id="status-badge">Connected</span>
+  <div class="controls">
+    <select id="team">
+      <option value="team-alpha">Team Alpha</option>
+      <option value="team-beta">Team Beta</option>
+    </select>
+    <select id="model">
+      <option value="gpt-5-mini">gpt-5-mini</option>
+      <option value="gpt-5-nano">gpt-5-nano</option>
+    </select>
+  </div>
+</header>
+
+<div id="chat">
+  <div class="msg assistant">
+    Hi! I'm running through your Azure AI Gateway. Try these to see all 7 policies in action:
+    
+<b>Content Safety:</b> Ask something harmful — it'll be blocked (403)
+<b>Rate Limiting:</b> Check the token budget in each response (Standard: 10K, Premium: 20K TPM)
+<b>Team Isolation:</b> Switch teams in the dropdown — each has its own budget
+<b>Semantic Cache:</b> Ask the same question twice — second is faster
+<b>Load Balancing:</b> Watch the region label — failover shifts to West US on throttle
+<b>Token Metrics:</b> Every request logs tokens by team/model/IP to App Insights
+<b>Zero-Key Auth:</b> Managed identity — no API keys stored or sent to backends
+    
+    What would you like to ask?
+  </div>
+</div>
+
+<div id="input-area">
+  <textarea id="prompt" placeholder="Type a message..." rows="1"></textarea>
+  <button id="send">Send</button>
+  <button id="clear" title="Clear conversation">Clear</button>
+</div>
+
+<script>
+const chatEl = document.getElementById('chat');
+const promptEl = document.getElementById('prompt');
+const sendBtn = document.getElementById('send');
+const teamEl = document.getElementById('team');
+const modelEl = document.getElementById('model');
+const badge = document.getElementById('status-badge');
+
+let messages = [];
+
+function addMsg(role, text, meta, cached) {
+  const div = document.createElement('div');
+  div.className = `msg ${role}`;
+  div.textContent = text;
+  if (meta) {
+    const m = document.createElement('div');
+    m.className = 'meta';
+    m.textContent = meta;
+    if (cached) {
+      const tag = document.createElement('span');
+      tag.className = 'cached-tag';
+      tag.textContent = 'CACHED';
+      m.prepend(tag, ' ');
+    }
+    div.appendChild(m);
+  }
+  chatEl.appendChild(div);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  return div;
+}
+
+async function send() {
+  const text = promptEl.value.trim();
+  if (!text) return;
+  promptEl.value = '';
+  sendBtn.disabled = true;
+
+  addMsg('user', text);
+  messages.push({ role: 'user', content: text });
+
+  const typing = document.createElement('div');
+  typing.className = 'typing';
+  typing.textContent = 'Thinking';
+  chatEl.appendChild(typing);
+  chatEl.scrollTop = chatEl.scrollHeight;
+
+  const start = performance.now();
+  try {
+    const res = await fetch('/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: messages,
+        team: teamEl.value,
+        model: modelEl.value,
+      }),
+    });
+    const data = await res.json();
+    const elapsed = ((performance.now() - start) / 1000).toFixed(1);
+    typing.remove();
+
+    if (data.reply) {
+      const usage = data.tokens || {};
+      const cachedLabel = data.cached ? ' · CACHED RESPONSE' : '';
+      const backendLabel = data.backend ? ` · region: ${data.backend}` : '';
+      const meta = `${data.model} · ${usage.total_tokens || '?'} tokens · ${data.elapsed || elapsed}s${cachedLabel}${backendLabel} · budget: ${data.remaining_tokens} TPM remaining`;
+      addMsg('assistant', data.reply, meta, data.cached);
+      messages.push({ role: 'assistant', content: data.reply });
+      badge.textContent = data.cached ? 'CACHE HIT' : `${data.remaining_tokens} TPM left`;
+      badge.style.background = data.cached ? '#1a6b3a' : '#0f3460';
+    } else {
+      const meta = `HTTP ${data.status} · ${elapsed}s`;
+      addMsg('error', `Blocked: ${data.error}`, meta);
+      badge.textContent = `HTTP ${data.status}`;
+      badge.style.background = '#4a1a2a';
+    }
+  } catch (err) {
+    typing.remove();
+    addMsg('error', `Network error: ${err.message}`);
+  }
+  sendBtn.disabled = false;
+  promptEl.focus();
+}
+
+sendBtn.addEventListener('click', send);
+promptEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+document.getElementById('clear').addEventListener('click', () => {
+  messages = [];
+  chatEl.innerHTML = '';
+  addMsg('assistant', 'Conversation cleared. Ask me anything!');
+  badge.textContent = 'Connected';
+  badge.style.background = '#0f3460';
+});
+</script>
+</body>
+</html>

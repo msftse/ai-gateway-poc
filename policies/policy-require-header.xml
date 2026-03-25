@@ -1,0 +1,29 @@
+<!--
+  policy-require-header.xml
+  =========================
+  Requires callers to send an x-team-id header identifying their team or service.
+  If missing, the request is rejected with 400 before any other processing.
+
+  This is a common enterprise requirement: every request must be tagged with
+  who is calling, so you can track usage, enforce budgets, and do chargeback.
+
+  Capability:  Caller identification / header validation
+-->
+<policies>
+    <inbound>
+        <base />
+        <check-header name="x-team-id"
+                      failed-check-httpcode="400"
+                      failed-check-error-message="Missing required header: x-team-id. Every request must identify the calling team."
+                      ignore-case="true" />
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

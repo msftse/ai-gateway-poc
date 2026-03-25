@@ -1,0 +1,63 @@
+<!--
+  policy-content-safety.xml
+  =========================
+  Calls Azure AI Content Safety to screen prompts before they reach the LLM.
+  If the prompt contains harmful content (hate, violence, self-harm, sexual),
+  the request is blocked with a 400 response — the model never sees it.
+
+  This provides defense-in-depth: even if the model has its own safety filters,
+  the gateway enforces organizational content policy centrally across ALL models
+  and ALL consumers. Returns HTTP 403 when content is blocked.
+
+  NOTE: threshold is an integer 0-7 (0 = most restrictive, 7 = least restrictive).
+  Our policy uses threshold=4 which blocks severity levels 4-7 and allows 0-3.
+
+  Capability:  Content Safety / Prompt Filtering
+  LiteLLM gap: LiteLLM has no built-in content safety. You'd need custom
+               middleware or a separate guardrails service. APIM provides this
+               as a one-line policy backed by Azure AI Content Safety.
+-->
+<policies>
+    <inbound>
+        <base />
+        <!-- Screen prompts through Azure AI Content Safety -->
+        <llm-content-safety
+            backend-id="content-safety-backend">
+            <categories output-type="EightSeverityLevels">
+                <category name="Hate" threshold="4" />
+                <category name="Violence" threshold="4" />
+                <category name="SelfHarm" threshold="4" />
+                <category name="Sexual" threshold="4" />
+            </categories>
+        </llm-content-safety>
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+        <!-- Return a clear error when content safety blocks the request -->
+        <choose>
+            <when condition="@(context.LastError.Reason == &quot;ContentSafetyBlocked&quot;)">
+                <return-response>
+                    <set-status code="403" reason="Content Policy Violation" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>@{
+                        return new JObject(
+                            new JProperty("error", new JObject(
+                                new JProperty("message", "Your request was blocked by the organization's content safety policy."),
+                                new JProperty("type", "content_safety_violation"),
+                                new JProperty("code", "content_filter")
+                            ))
+                        ).ToString();
+                    }</set-body>
+                </return-response>
+            </when>
+        </choose>
+    </on-error>
+</policies>
